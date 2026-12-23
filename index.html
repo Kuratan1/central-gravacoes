@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Central de gravações · Octa</title>
+<link rel="icon" href="octa.png">
+<link href="https://fonts.googleapis.com/css2?family=Nunito+Sans:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+  :root { --marinho:#16162D; --ouro:#B4802E; --cinza:#5c5c70; --linha:#dcdce4; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#fff; color:var(--marinho); font:16px/1.5 "Nunito Sans",Arial,sans-serif; }
+  main { max-width:620px; margin:0 auto; padding:32px 20px 64px; }
+  #logo { display:block; margin:0 0 36px; }
+  h1 { font-size:32px; line-height:1.15; font-weight:800; margin:0 0 8px; text-wrap:balance; }
+  h1 i { color:var(--ouro); font-style:normal; }
+  h2 { font-size:17px; font-weight:800; margin:0 0 10px; }
+  p { margin:0 0 16px; color:var(--cinza); }
+  label { font-weight:600; padding:0; }
+  .linha { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  button { font:inherit; font-weight:600; min-height:44px; padding:8px 16px; border:1px solid var(--linha); border-radius:6px; background:#fff; color:var(--marinho); cursor:pointer; font-variant-numeric:tabular-nums; }
+  button:hover { border-color:var(--marinho); }
+  .cheio { background:var(--marinho); border-color:var(--marinho); color:#fff; }
+  button:disabled { opacity:.55; cursor:default; }
+  :focus-visible { outline:3px solid var(--ouro); outline-offset:2px; }
+  .dia { border-top:1px solid var(--linha); padding:20px 0; }
+  .dia h2::first-letter { text-transform:uppercase; }
+  .campo { display:block; margin:16px 0; }
+  input, textarea, select { display:block; width:100%; margin-top:6px; padding:11px 12px; font:inherit; color:inherit; background:#fff; border:1px solid #9a9aac; border-radius:6px; }
+  .erro { color:#9c1f1f; font-weight:600; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <img id="logo" src="octa.png" alt="Octa Negócios Imobiliários" width="200" height="61">
+  <section id="lista">
+    <h1>Central de gravações<i>.</i></h1>
+    <p>Toque em um horário livre da Vitória para marcar sua gravação.</p>
+    <p id="aviso" role="status"></p>
+    <div id="dias"></div>
+  </section>
+
+  <form id="form" hidden>
+    <h1 id="escolhido" tabindex="-1"></h1>
+    <p>Responda a todas as perguntas para marcar. O convite chega por e-mail.</p>
+    <label class="campo">Nome<input name="nome" required maxlength="80" autocomplete="name"></label>
+    <label class="campo">E-mail<input name="email" type="email" required autocomplete="email"></label>
+    <div id="perguntas"></div>
+    <p id="erro" class="erro" role="alert"></p>
+    <div class="linha"><button class="cheio" id="enviar">Marcar gravação</button><button type="button" id="voltar">Trocar horário</button></div>
+  </form>
+
+  <section id="pronto" hidden>
+    <h1 tabindex="-1">Gravação marcada<i>.</i></h1>
+    <p id="resumo"></p>
+    <button type="button" id="outra">Marcar outra</button>
+  </section>
+</main>
+<script>
+  // Endereço do Apps Script (implantação). A chave vem do link: ...?k=CHAVE
+  const API = window.API || 'https://script.google.com/macros/s/AKfycbx4xDi1UX6h6mOeU_4UfCzSsi1lxH9yHkwHd4lQvy6canloY3IZqLe3baOXH0Ns6_YG/exec';
+  const CHAVE = new URLSearchParams(location.search).get('k') || '';
+  const $ = id => document.getElementById(id);
+  const DADOS = { perguntas: [] };
+  let escolha, ultimo = '', pedido = 0, perguntasProntas = false;
+  const msg = e => String(e && e.message || e).replace(/^(\w*Error|Exception):\s*/, '');
+  // Sem cookies do Google (fetch de outro site): abre igual em qualquer celular, logado ou não.
+  async function api(corpo) {
+    const r = await fetch(corpo ? API : API + '?api=1&k=' + encodeURIComponent(CHAVE),
+      corpo ? { method: 'POST', body: JSON.stringify(Object.assign({ k: CHAVE }, corpo)) } : {});
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.erro || 'Falhou.');
+    return j.dados;
+  }
+  function mostrar(id) {
+    ['lista', 'form', 'pronto'].forEach(x => $(x).hidden = x !== id);
+    window.scrollTo(0, 0);
+    const h = $(id).querySelector('h1[tabindex]'); if (h) h.focus();
+  }
+  function botao(texto, clique) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = texto; b.onclick = clique; return b;
+  }
+  // Perguntas do questionário, todas obrigatórias (chegam junto com os horários).
+  const montarPerguntas = lista => $('perguntas').replaceChildren(...lista.map(q => {
+    const l = document.createElement('label'); l.className = 'campo'; l.textContent = q.texto;
+    const c = document.createElement(q.tipo === 'longa' ? 'textarea' : q.tipo === 'opcoes' ? 'select' : 'input');
+    c.name = 'q_' + q.id; c.required = true;
+    if (q.tipo === 'opcoes') c.append(new Option('Escolha', ''), ...q.opcoes.map(o => new Option(o, o)));
+    else c.maxLength = 1000;
+    if (q.tipo === 'longa') c.rows = 3;
+    l.append(c); return l;
+  }));
+  function carregar(quieto) {
+    const n = ++pedido;
+    if (!quieto) { ultimo = ''; $('dias').replaceChildren(); $('aviso').className = ''; $('aviso').textContent = 'Consultando os horários…'; }
+    api().then(r => {
+      if (n !== pedido) return;
+      if (!perguntasProntas) { montarPerguntas(r.perguntas); perguntasProntas = true; DADOS.perguntas = r.perguntas; }
+      desenhar(r.dias);
+    }).catch(e => {
+      if (n !== pedido) return;
+      ultimo = ''; $('dias').replaceChildren(); $('aviso').className = 'erro';
+      $('aviso').textContent = /Link/.test(msg(e)) ? 'Link inválido. Peça o link atualizado ao marketing.' : 'Não deu para consultar os horários agora. Recarregue a página ou fale com o marketing.';
+    });
+  }
+  function desenhar(dias) {
+    const novo = JSON.stringify(dias);
+    if (novo === ultimo) return;
+    ultimo = novo;
+    $('aviso').className = '';
+    $('aviso').textContent = dias.length ? '' : 'Nenhum horário livre no momento. Esta página se atualiza sozinha quando abrir uma vaga.';
+    $('dias').replaceChildren(...dias.map(d => {
+      const s = document.createElement('section'), h = document.createElement('h2'), l = document.createElement('div');
+      s.className = 'dia'; h.textContent = d.nome; l.className = 'linha';
+      l.append(...d.horas.map(x => {
+        const faixa = x.ini + ' às ' + x.fim;
+        const b = botao(faixa, () => {
+          escolha = { dia: d.dia, hora: x.ini };
+          $('escolhido').textContent = d.nome.charAt(0).toUpperCase() + d.nome.slice(1) + ', ' + faixa;
+          $('erro').textContent = ''; mostrar('form');
+        });
+        b.setAttribute('aria-label', d.nome + ', ' + faixa); return b;
+      }));
+      s.append(h, l); return s;
+    }));
+  }
+  // Atualiza sozinha a cada 30 s e sempre que a pessoa volta para a página.
+  const atualizar = () => { if (!document.hidden && !$('lista').hidden) carregar(true); };
+  setInterval(atualizar, 30000);
+  document.addEventListener('visibilitychange', atualizar);
+  $('form').onsubmit = ev => {
+    ev.preventDefault();
+    const f = Object.fromEntries(new FormData(ev.target)), b = $('enviar');
+    b.disabled = true; b.textContent = 'Marcando…'; $('erro').textContent = '';
+    const solta = () => { b.disabled = false; b.textContent = 'Marcar gravação'; };
+    api(Object.assign({ nome: f.nome, email: f.email, respostas: Object.fromEntries(DADOS.perguntas.map(q => [q.id, f['q_' + q.id]])) }, escolha))
+      .then(r => { solta(); $('resumo').textContent = r.quando + '. O convite foi para o seu e-mail.'; ev.target.reset(); mostrar('pronto'); })
+      .catch(e => { solta(); $('erro').textContent = /fetch|network|Load failed/i.test(msg(e)) ? 'Sem conexão. Tente de novo.' : msg(e); });
+  };
+  $('voltar').onclick = $('outra').onclick = () => { mostrar('lista'); carregar(); };
+  carregar();
+</script>
+</body>
+</html>
